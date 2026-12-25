@@ -63,12 +63,14 @@ env:
   AB_COUNT_CALLS: "true"
   # Applications for the census of opcodes; empty for none.
   AB_OPCODE_CENSUS_APPS: "compiler"
+  # The variant whose generated code is counted; empty for the reference.
+  AB_OPCODE_CENSUS_VARIANT: "stage5"
 
 jobs:
   experiment:
     name: ${{ matrix.os }} (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -357,11 +359,12 @@ jobs:
         timeout-minutes: 60
         run: |
           STATUS=0
+          CENSUS_NAME="${AB_OPCODE_CENSUS_VARIANT:-${AB_NAMES%% *}}"
           # The apps are a list, split on purpose.
-          CENSUS_TOOLS=ab-build/counter ./ab_census.sh "${AB_NAMES%% *}" "${{ matrix.arch }}" \
+          CENSUS_TOOLS=ab-build/counter ./ab_census.sh "${CENSUS_NAME}" "${{ matrix.arch }}" \
             ab-results/census ${AB_OPCODE_CENSUS_APPS} || STATUS=$?
           {
-            echo "### ${{ matrix.os }} (${{ matrix.arch }}) -- instructions by opcode, ${AB_NAMES%% *} and BEAM"
+            echo "### ${{ matrix.os }} (${{ matrix.arch }}) -- instructions by opcode, ${CENSUS_NAME} and BEAM"
             for table in ab-results/census/census-*.txt; do
               echo
               echo '```'
