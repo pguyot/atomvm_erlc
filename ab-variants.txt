@@ -12,5 +12,5 @@
 # the noise a difference has to exceed.
 
 edge w30/jit-edge
-integ w52/jit-integration-2
-stage5 eee12869866529e234397a6726d35895646bd80b
+integ3 deaab0e1ba3fa08c7c78d053d42adefb644dabcb
+peep 78456dfa95b98e3dfa9dc1a9d0850b08171d765f

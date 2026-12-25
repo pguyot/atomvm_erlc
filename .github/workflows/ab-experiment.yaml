@@ -64,7 +64,7 @@ env:
   # Applications for the census of opcodes; empty for none.
   AB_OPCODE_CENSUS_APPS: "compiler"
   # The variant whose generated code is counted; empty for the reference.
-  AB_OPCODE_CENSUS_VARIANT: "stage5"
+  AB_OPCODE_CENSUS_VARIANT: "peep"
 
 jobs:
   experiment:
