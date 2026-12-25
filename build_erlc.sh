@@ -103,15 +103,4 @@ echo "==> packbeam"
     "$AOT"/*.beam "$ATOMVMLIB"
 
 # --- 5. append to the AtomVM binary with trailer -------------------------------
-EXE="$OUT/erlc"
-cp "$ATOMVM" "$EXE"
-cat "$OUT/erlc.avm" >> "$EXE"
-SIZE=$(wc -c < "$OUT/erlc.avm" | tr -d ' ')
-python3 - "$EXE" "$SIZE" <<'EOF'
-import struct, sys
-with open(sys.argv[1], 'ab') as f:
-    f.write(struct.pack('<Q', int(sys.argv[2])))
-    f.write(b'ATOMVMv1')
-EOF
-chmod +x "$EXE"
-echo "Built $EXE"
+"$HERE/splice_erlc.sh" "$ATOMVM" "$OUT/erlc.avm" "$OUT/erlc"

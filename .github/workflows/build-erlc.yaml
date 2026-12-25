@@ -19,6 +19,23 @@
 # of the toolchain are packed into the binary, so an erlc built on OTP 27 emits
 # OTP 27 BEAM files. Hence one artifact per (OTP version, platform) pair.
 #
+# The native Linux flavours have a profile-guided C runtime (`pgo: true` in the
+# platform matrix, and PGO_LINUX for all of them at once): build_pgo.sh builds
+# AtomVM with counters, lets that erlc compile one OTP application, and builds
+# AtomVM again with the resulting profile. This makes the whole compiler 7 to
+# 8% faster. The other flavours are built as before: macOS has clang, whose
+# profiles need other tools, no runner can execute the arm32 binary to train
+# it, and the wasm32 runtime is not built by GCC.
+#
+# The training is the `compiler` application of the OTP release being built
+# for, whose sources the benchmark needs anyway. It takes under a minute. One
+# application is enough because the profile is only about the C code, which is
+# the same few loops whatever is compiled: garbage collection, term comparison,
+# maps, pattern matching on binaries. When this was measured, the applications
+# it had not been trained on gained as much as the one it had. What a narrow
+# training risks is slower C code in features it does not touch, and compiling
+# Erlang is all this binary does.
+#
 # Two benchmarks run per flavour: bench_otp_erlc.py compiles each OTP
 # application as one batched invocation (what a real build does), and
 # bench_otp_perfile.py compiles a few applications one file per invocation
@@ -46,6 +63,13 @@ env:
   # release builds its own binaries, is benchmarked against its own BEAM erlc,
   # and compiles its own source tree.
   #
+  # Whether the platforms marked `pgo: true` really get a profile-guided C
+  # runtime. Anything but "true" ships the plain build of all of them.
+  PGO_LINUX: "true"
+  # What the profile-guided runtime is trained on, and what it is compared with
+  # the plain one on: not the same application, or the gain would be flattered.
+  PGO_TRAINING_APPS: "compiler"
+  PGO_COMPARE_APPS: "kernel"
   # Timed runs per application per compiler. One pass over the whole tree is
   # ~65s for BEAM erlc, so 3 runs plus the discovery pass is roughly 15 minutes.
   BENCH_RUNS: "3"
@@ -107,21 +131,23 @@ jobs:
           - { version: "27", source_ref: "OTP-27.3.4.15" }
           - { version: "28", source_ref: "OTP-28.5.0.4" }
           - { version: "29", source_ref: "OTP-29.0" }
+        # pgo says whether the C runtime of the flavour is profile-guided. Every
+        # entry has to say so: a check below fails when it is missing.
         platform:
-          - { os: "ubuntu-22.04", arch: "x86_64" }
-          - { os: "ubuntu-24.04", arch: "x86_64" }
-          - { os: "ubuntu-22.04-arm", arch: "aarch64" }
-          - { os: "ubuntu-24.04-arm", arch: "aarch64" }
+          - { os: "ubuntu-22.04", arch: "x86_64", pgo: true }
+          - { os: "ubuntu-24.04", arch: "x86_64", pgo: true }
+          - { os: "ubuntu-22.04-arm", arch: "aarch64", pgo: true }
+          - { os: "ubuntu-24.04-arm", arch: "aarch64", pgo: true }
           # 32-bit ARM is cross-built from the aarch64 runner: Graviton cannot
           # execute AArch32 at all, so this flavour is built and checked but
           # never run, hence no smoke test and no benchmark.
-          - { os: "ubuntu-24.04-arm", arch: "arm32", cross: true,
+          - { os: "ubuntu-24.04-arm", arch: "arm32", pgo: false, cross: true,
               triple: "arm-linux-gnueabihf", debian_arch: "armhf" }
-          - { os: "macos-14", arch: "aarch64" }
-          - { os: "macos-15", arch: "aarch64" }
-          - { os: "macos-15-intel", arch: "x86_64" }
-          - { os: "macos-26", arch: "aarch64" }
-          - { os: "macos-26-intel", arch: "x86_64" }
+          - { os: "macos-14", arch: "aarch64", pgo: false }
+          - { os: "macos-15", arch: "aarch64", pgo: false }
+          - { os: "macos-15-intel", arch: "x86_64", pgo: false }
+          - { os: "macos-26", arch: "aarch64", pgo: false }
+          - { os: "macos-26-intel", arch: "x86_64", pgo: false }
 
     env:
       OTP_VERSION: ${{ matrix.otp.version }}
@@ -291,6 +317,34 @@ jobs:
           TARGET: ${{ matrix.platform.arch }}
         run: ./build_erlc.sh
 
+      # Shallow: this is a large repository, and only its sources are needed, as
+      # input for the training of the profile-guided runtime and the benchmarks.
+      - name: Checkout Erlang/OTP ${{ matrix.otp.source_ref }} source
+        if: ${{ !matrix.platform.cross }}
+        uses: actions/checkout@v4
+        with:
+          repository: erlang/otp
+          ref: ${{ matrix.otp.source_ref }}
+          path: otp
+          fetch-depth: 1
+
+      # A source checkout is not the whole corpus: two of stdlib's largest
+      # modules are generated during an OTP build and gitignored, so globbing
+      # lib/stdlib/src silently omits them. unicode_util.erl matters most --
+      # 898 KB, the most expensive module in the tree, and one of the few where
+      # AtomVM erlc loses to BEAM erlc -- so leaving it out flatters the
+      # results. These are the same two generators OTP's own makefiles run, and
+      # they take about a second each.
+      - name: Generate stdlib's build-time sources
+        if: ${{ !matrix.platform.cross }}
+        run: ./generate_otp_sources.sh otp
+
+      # Replaces _build/erlc and keeps the plain binary as _build/erlc-plain. If
+      # any stage fails there is no _build/erlc left, and the job stops here.
+      - name: Rebuild with a profile-guided C runtime
+        if: matrix.platform.pgo && env.PGO_LINUX == 'true'
+        run: ./build_pgo.sh AtomVM/build.release otp ${PGO_TRAINING_APPS}
+
       - name: Verify the binary is self-contained
         run: |
           BIN=_build/erlc
@@ -333,31 +387,70 @@ jobs:
             echo "OK: only system libraries"
           fi
 
+      # A binary that is not profile-guided works just as well, only slower, so
+      # nothing else here would notice. The check reads the binary uploaded
+      # below. It must also reject the plain binary, or it checks nothing.
+      - name: Verify which C runtime the binary has
+        env:
+          PGO: ${{ matrix.platform.pgo && env.PGO_LINUX == 'true' }}
+        run: |
+          LABEL="OTP ${{ matrix.otp.version }} ${{ matrix.platform.os }} (${{ matrix.platform.arch }})"
+          case "$PGO" in
+            true)
+              ./verify_pgo.sh _build/erlc _build/pgo/profile
+              if ./verify_pgo.sh _build/erlc-plain _build/pgo/profile > plain.txt 2>&1 \
+                  || ! grep -q "compiled without a profile" plain.txt; then
+                echo "FAIL: verify_pgo.sh does not recognise the plain binary:"
+                cat plain.txt
+                exit 1
+              fi
+              {
+                echo "### $LABEL -- profile-guided C runtime"
+                echo
+                echo '```'
+                cat _build/pgo/summary.txt
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            false)
+              echo "### $LABEL -- plain C runtime" | tee -a "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "FAIL: this platform does not say whether it is profile-guided"
+              exit 1
+              ;;
+          esac
+
       - name: Smoke test
         if: ${{ !matrix.platform.cross }}
         run: ./smoke_test.sh "${GITHUB_WORKSPACE}/_build/erlc"
 
-      # Fetched late, and shallow: this is a large repository that is only
-      # needed as benchmark input, so nothing earlier has to wait on it.
-      - name: Checkout Erlang/OTP ${{ matrix.otp.source_ref }} source
-        if: ${{ !matrix.platform.cross }}
-        uses: actions/checkout@v4
-        with:
-          repository: erlang/otp
-          ref: ${{ matrix.otp.source_ref }}
-          path: otp
-          fetch-depth: 1
-
-      # A source checkout is not the whole corpus: two of stdlib's largest
-      # modules are generated during an OTP build and gitignored, so globbing
-      # lib/stdlib/src silently omits them. unicode_util.erl matters most --
-      # 898 KB, the most expensive module in the tree, and one of the few where
-      # AtomVM erlc loses to BEAM erlc -- so leaving it out flatters the
-      # results. These are the same two generators OTP's own makefiles run, and
-      # they take about a second each.
-      - name: Generate stdlib's build-time sources
-        if: ${{ !matrix.platform.cross }}
-        run: ./generate_otp_sources.sh otp
+      # What the profile brings, measured on the machine that built it: about two
+      # minutes. Different .beam files fail the job, a small gain does not. Only
+      # the ARM runners give access to the instruction counter of the CPU. The
+      # x86_64 ones have wall time alone, where a few percent mean nothing.
+      - name: Compare with the plain C runtime
+        if: matrix.platform.pgo && env.PGO_LINUX == 'true'
+        run: |
+          set -o pipefail
+          if [ "${{ matrix.platform.arch }}" = "aarch64" ]; then
+            sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" \
+              || sudo apt-get install -y linux-tools-generic \
+              || echo "::warning::no perf for this kernel, comparing wall time only"
+            sudo sysctl -w kernel.perf_event_paranoid=-1 || true
+          fi
+          python3 -u pgo_workload.py compare --otp otp \
+            --plain _build/erlc-plain --pgo _build/erlc \
+            ${PGO_COMPARE_APPS} 2>&1 | tee _build/pgo/compare.txt
+          {
+            echo "### OTP ${{ matrix.otp.version }} ${{ matrix.platform.os }} (${{ matrix.platform.arch }}) -- profile-guided vs plain C runtime"
+            echo
+            echo "Ratios above 1.00x mean the profile-guided runtime is faster."
+            echo
+            echo '```'
+            cat _build/pgo/compare.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The benchmarks exit non-zero when AtomVM erlc is slower in total, which
       # is a result to report rather than a build failure -- hence `|| true`.
@@ -412,6 +505,24 @@ jobs:
           name: erlc-otp${{ matrix.otp.version }}-${{ matrix.platform.os }}-${{ matrix.platform.arch }}
           path: _build/erlc
           if-no-files-found: error
+
+      # Not a deliverable. The plain binary is the reference to go back to when
+      # the profile-guided one misbehaves. A profile is never twice the same
+      # (threads, address randomisation), so it is kept too: with it and the
+      # same sources and compiler, the last stage can be repeated. The logs are
+      # there for when a stage failed.
+      - name: Keep the plain binary and the profile
+        if: ${{ !cancelled() && matrix.platform.pgo && env.PGO_LINUX == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: internal-plain-erlc-otp${{ matrix.otp.version }}-${{ matrix.platform.os }}-${{ matrix.platform.arch }}
+          path: |
+            _build/erlc-plain
+            _build/pgo/profile.tar.gz
+            _build/pgo/*.log
+            _build/pgo/*.txt
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload benchmark results
         if: ${{ !matrix.platform.cross }}
