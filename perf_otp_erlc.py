@@ -26,9 +26,14 @@
 # generated-APP.txt compares the two compilers function by function, and
 # functions-APP.tsv has every function that was sampled.
 #
+# That table is about where AtomVM is behind BEAM. With --ab it is about where
+# the variants differ instead: the tables give every variant's difference from
+# the first one, and have a row for the fallbacks the JIT compiler emits out of
+# line. Variants that do not share an archive need one --archive NAME=PATH each.
+#
 # Usage: perf_otp_erlc.py --results FILE --variant NAME=PATH [...]
-#                         [--archive erlc.avm --arch x86_64|aarch64]
-#                         [--perf PATH] [--beam-erlc PATH] [--out DIR]
+#                         [--archive [NAME=]erlc.avm ... --arch x86_64|aarch64]
+#                         [--perf PATH] [--beam-erlc PATH] [--out DIR] [--ab]
 #                         [--stat-apps "a b"] [--record-apps "a b"]
 
 import argparse
@@ -41,6 +46,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import ab_variants
 import native_symbols
 
 EVENTS = ["task-clock", "cycles", "instructions", "branches", "branch-misses",
@@ -53,7 +59,9 @@ def parse_args():
     ap.add_argument("--perf", default=shutil.which("perf") or "perf")
     ap.add_argument("--beam-erlc", default=shutil.which("erlc"))
     ap.add_argument("--variant", action="append", default=[], metavar="NAME=PATH")
-    ap.add_argument("--archive", help="erlc.avm, to name AtomVM's generated code")
+    ap.add_argument("--archive", action="append", default=[], metavar="[NAME=]PATH",
+                    help="erlc.avm, to name AtomVM's generated code: the one all the "
+                         "variants were built with, or with NAME= that of one variant")
     ap.add_argument("--arch", choices=sorted(native_symbols.ARCHITECTURES))
     ap.add_argument("--out", default="perf")
     ap.add_argument("--stat-apps", default="kernel stdlib")
@@ -63,11 +71,21 @@ def parse_args():
                     help="instructions between two samples of the instruction profile")
     ap.add_argument("--top", type=int, default=40, help="rows per table")
     ap.add_argument("--timeout", type=int, default=1800)
+    ap.add_argument("--ab", action="store_true",
+                    help="compare the variants with the first one instead of with BEAM")
     args = ap.parse_args()
     args.compilers = [("beam", args.beam_erlc)]
     for spec in args.variant:
         name, _, path = spec.partition("=")
         args.compilers.append((name, os.path.abspath(path)))
+    variants = [name for name, _ in args.compilers[1:]]
+    args.archives = {}
+    for spec in args.archive:
+        name, _, path = spec.partition("=")
+        if path and name in variants:
+            args.archives[name] = path
+        else:
+            args.archives.update(dict.fromkeys(variants, spec))
     return args
 
 
@@ -347,6 +365,94 @@ def comparison(args, app, time_reports, instruction_reports):
     return "\n".join(lines) + "\n", functions
 
 
+def plain_symbol(symbol):
+    """The name a C function has in its source.
+
+    GCC numbers the copies it makes of a function, and two builds do not get
+    the same copies nor the same numbers.
+    """
+    return re.sub(r"\.(constprop|isra|part|lto_priv|cold|localalias)(\.\d+)*", "", symbol)
+
+
+def ab_comparison(args, app, time_reports, instruction_reports):
+    """The tables of generated-APP.txt with --ab, and the rows of functions-APP.tsv."""
+    names = [name for name, _ in time_reports]
+    variants = [name for name in names if name != "beam"]
+    measures = [("CPU seconds", f"sampled at {args.frequency} Hz", 1.0 / args.frequency,
+                 time_reports)]
+    if len(instruction_reports) == len(names):
+        measures.append(("instructions, billions", f"one sample every {args.period:,}",
+                         args.period / 1e9, instruction_reports))
+
+    def compare(label, rows):
+        return ab_variants.table(label, names, variants[0], rows, "{:.2f}".format, 1,
+                                 without=("beam",))
+
+    def heaviest(table):
+        ranked = sorted(table.items(), key=lambda item: -max(
+            item[1][name] for name in variants))
+        return ranked[:args.top]
+
+    breakdowns = []
+    lines = ["Samples, not counts: a figure that stands for N samples is only good to about",
+             "1/sqrt(N) of itself, so 10% for the 100 samples of "
+             + ", or ".join(f"{100 * scale:.2f} ({unit})" for unit, _, scale, _ in measures), ""]
+    for unit, sampling, scale, reports in measures:
+        breakdown = Breakdown(names)
+        for name, path in reports:
+            breakdown.add(name, path, scale)
+        breakdowns.append(breakdown)
+        if not variants:
+            lines.append(f"{app}: no variant could be profiled")
+            break
+
+        outlined = dict.fromkeys(variants, 0.0)
+        for (_, function), row in breakdown.functions.items():
+            if function == "(outlined fallbacks)":
+                for name in variants:
+                    outlined[name] += row[name]
+        rows = []
+        for part in Breakdown.PARTS:
+            rows.append((part, {name: breakdown.parts[name][part] for name in names}))
+            if part == "generated code":
+                rows.append(("  (outlined fallbacks)", outlined))
+        rows.append(("total", {name: sum(breakdown.parts[name].values()) for name in names}))
+
+        lines += [f"{app}, {unit} ({sampling}), by where they are spent", ""]
+        lines += compare("", rows)
+        lines += ["", f"{app}, {unit}, generated code by module", ""]
+        lines += compare("module", heaviest(breakdown.modules)
+                         + [("(outlined fallbacks), all modules", outlined)])
+        lines += ["", f"{app}, {unit}, generated code by function", ""]
+        lines += compare("function", [(f"{module}:{function}"[:57], row) for (module, function), row
+                                      in heaviest(breakdown.functions)])
+        runtime = {}
+        for name in names:
+            for symbol, amount in breakdown.runtime[name].items():
+                row = runtime.setdefault(plain_symbol(symbol), dict.fromkeys(names, 0.0))
+                row[name] += amount
+        lines += ["", f"{app}, {unit}, functions of the C runtime", ""]
+        lines += compare("function", [(symbol[:57], row) for symbol, row in heaviest(runtime)])
+        lines.append("")
+    functions = every_function(names, *(breakdowns + [None])[:2])
+    return "\n".join(lines) + "\n", functions
+
+
+def load_symbols(archives, arch):
+    """{variant: native modules} of the archives, each one read once."""
+    loaded = {}
+    for path in sorted(set(archives.values())):
+        try:
+            loaded[path] = native_symbols.load(path, arch)
+        except Exception as exc:  # pylint: disable=broad-except
+            # An experiment may change the layout. Its profile is worth having
+            # without the names.
+            print(f"cannot read the native code of {path}: {exc!r}")
+            continue
+        print(f"{path}: {len(loaded[path])} native modules for {arch}")
+    return {name: loaded.get(path, {}) for name, path in archives.items()}
+
+
 def stat_table(app, rows):
     lines = [f"perf stat, {app} (one batched compile)", ""]
     hdr = (f"{'compiler':<10} {'task-clock (s)':>14} {'instructions':>14} {'cycles':>14} "
@@ -391,15 +497,13 @@ def main():
             print(f"perf stat: {app} with {name}", flush=True)
             rows.append((name, perf_stat(args, name, erlc, app, apps[app])))
         tables.append(stat_table(app, rows))
-    summary = "\n".join(tables)
-    (Path(args.out) / "stat.txt").write_text(summary)
-    print()
-    print(summary)
+    if args.stat_apps.split():
+        summary = "\n".join(tables)
+        (Path(args.out) / "stat.txt").write_text(summary)
+        print()
+        print(summary)
 
-    symbols = {}
-    if args.archive and args.arch:
-        symbols = native_symbols.load(args.archive, args.arch)
-        print(f"{args.archive}: {len(symbols)} native modules for {args.arch}")
+    symbols = load_symbols(args.archives, args.arch) if args.arch else {}
 
     for app in args.record_apps.split():
         if app not in apps:
@@ -408,18 +512,19 @@ def main():
         time_reports, instruction_reports = [], []
         for name, erlc in args.compilers:
             print(f"perf record: {app} with {name}", flush=True)
-            reports = profile(args, name, erlc, app, apps[app], symbols, "time",
+            reports = profile(args, name, erlc, app, apps[app], symbols.get(name), "time",
                               ["-F", str(args.frequency)])
             if not reports:
                 continue
             time_reports.append((name, reports[1]))
             # Sampling instructions needs a PMU: no report where there is none.
-            reports = profile(args, name, erlc, app, apps[app], symbols, "instructions",
-                              ["-e", "instructions", "-c", str(args.period)])
+            reports = profile(args, name, erlc, app, apps[app], symbols.get(name),
+                              "instructions", ["-e", "instructions", "-c", str(args.period)])
             if reports and read_samples(reports[1]):
                 instruction_reports.append((name, reports[1]))
         if time_reports:
-            table, functions = comparison(args, app, time_reports, instruction_reports)
+            compare = ab_comparison if args.ab else comparison
+            table, functions = compare(args, app, time_reports, instruction_reports)
             (Path(args.out) / f"generated-{app}.txt").write_text(table)
             (Path(args.out) / f"functions-{app}.tsv").write_text(functions)
         for path in Path(args.out).glob(f"{app}-*"):

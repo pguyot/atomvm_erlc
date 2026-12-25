@@ -26,7 +26,7 @@
 
 name: Build erlc binaries
 
-# Experiment branch: only pgo-experiment.yaml runs on a push here.
+# Experiment branch: only ab-experiment.yaml runs on a push here.
 on:
   workflow_dispatch:
 

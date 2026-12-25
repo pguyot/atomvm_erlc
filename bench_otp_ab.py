@@ -34,6 +34,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -80,16 +81,23 @@ def timed_batch(erlc, files, inc, timeout, hashed):
 
     Return (seconds, {stem: digest}). The digests are only computed when
     asked for, and always after the clock has stopped.
+
+    The timeout is a timer that kills the compiler: given one, subprocess
+    polls the process instead of waiting for it, as rarely as every 50 ms,
+    which rounds up a time by as much as builds differ.
     """
     with tempfile.TemporaryDirectory() as out:
         cmd = [erlc, "-o", out] + inc + [str(f) for f in files]
         start = time.perf_counter()
-        try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return float("inf"), {}
+        process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        watchdog = threading.Timer(timeout, process.kill)
+        watchdog.start()
+        process.wait()
         elapsed = time.perf_counter() - start
+        watchdog.cancel()
+        if elapsed >= timeout:
+            return float("inf"), {}
         produced = {}
         for path in glob.glob(os.path.join(out, "*.beam")):
             digest = ""
@@ -125,13 +133,16 @@ def main():
           f" {reference}/X above 1.000x: X is faster than {reference}")
     print()
 
+    wide = {name: max(10, len(f"{name} (s)"), len(f"beam/{name}"), len(f"{reference}/{name}"))
+            for name, _ in variants}
+
     hdr = f"{'application':<18} {'files':>5} {'skip':>4} {'beam (s)':>9}"
     for name, _ in variants:
-        hdr += f" {name + ' (s)':>10}"
+        hdr += f" {name + ' (s)':>{wide[name]}}"
     for name, _ in variants:
-        hdr += f" {'beam/' + name:>10}"
+        hdr += f" {'beam/' + name:>{wide[name]}}"
     for name in others:
-        hdr += f" {reference + '/' + name:>10}"
+        hdr += f" {reference + '/' + name:>{wide[name]}}"
     print(hdr)
     print("-" * len(hdr))
 
@@ -192,11 +203,11 @@ def main():
 
         row = f"{app:<18} {len(common):>5} {skipped:>4} {medians['beam']:>9.3f}"
         for name, _ in variants:
-            row += f" {medians[name]:>10.3f}"
+            row += f" {medians[name]:>{wide[name]}.3f}"
         for name, _ in variants:
-            row += f" {medians['beam'] / medians[name]:>9.2f}x"
+            row += f" {medians['beam'] / medians[name]:>{wide[name] - 1}.2f}x"
         for name in others:
-            row += f" {medians[reference] / medians[name]:>9.3f}x"
+            row += f" {medians[reference] / medians[name]:>{wide[name] - 1}.3f}x"
         print(row, flush=True)
 
     print("-" * len(hdr))
@@ -205,11 +216,11 @@ def main():
         return 1
     row = f"{'TOTAL':<18} {total_files:>5} {total_skipped:>4} {totals['beam']:>9.3f}"
     for name, _ in variants:
-        row += f" {totals[name]:>10.3f}"
+        row += f" {totals[name]:>{wide[name]}.3f}"
     for name, _ in variants:
-        row += f" {totals['beam'] / totals[name]:>9.2f}x"
+        row += f" {totals['beam'] / totals[name]:>{wide[name] - 1}.2f}x"
     for name in others:
-        row += f" {totals[reference] / totals[name]:>9.3f}x"
+        row += f" {totals[reference] / totals[name]:>{wide[name] - 1}.3f}x"
     print(row)
     print()
 

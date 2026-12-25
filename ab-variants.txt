@@ -1,0 +1,16 @@
+# The AtomVM revisions ab-experiment.yaml compares: one per line, NAME REF.
+#
+#   NAME  heads the variant's columns and names its files: letters, digits,
+#         '.', '_' and '-' (not at the ends), at most 16 characters, each
+#         name once
+#   REF   a branch, tag or commit of ATOMVM_REPOSITORY
+#
+# The first variant is the reference the others are compared with. One to five
+# variants; each one adds about 15 minutes to a job. A '#' starts a comment.
+#
+# Every variant is built on its own, so the same REF under two names measures
+# the noise a difference has to exceed.
+
+edge w30/jit-edge
+same w30/jit-edge
+mapiter w52/chunked-map-iteration

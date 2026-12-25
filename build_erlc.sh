@@ -14,7 +14,9 @@
 #   4. packbeam with the (already precompiled) atomvmlib
 #   5. append the avm + 16-byte trailer to the AtomVM binary
 #
-# Env overrides: ATOMVM_BUILD (default ~/AtomVM/build.release), TARGET, OTP_LIB
+# Env overrides: ATOMVM_BUILD (default ~/AtomVM/build.release), TARGET, OTP_LIB,
+# ERLC_OUT (default _build next to this script): the directory the result and
+# everything that goes into it are written to. It is deleted first.
 
 set -e
 
@@ -42,7 +44,7 @@ if [ -z "$TARGET" ]; then
 fi
 OTP_LIB="${OTP_LIB:-$(erl -noshell -eval 'io:format("~s",[code:lib_dir()]),halt().')}"
 
-OUT="$HERE/_build"
+OUT="${ERLC_OUT:-$HERE/_build}"
 AOT="$OUT/aot"
 rm -rf "$OUT"
 mkdir -p "$AOT" "$OUT/ebin"

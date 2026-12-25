@@ -12,6 +12,14 @@
 # Reads   AtomVM/ (source), _build/erlc.avm, AtomVM/build.release/src/AtomVM
 # Writes  AtomVM/build.pgo/, variants/erlc-instrumented, instrumentation.txt
 #
+# These paths can be changed, all relative to the working directory:
+#   ATOMVM_DIR           instead of AtomVM
+#   ERLC_AVM             instead of _build/erlc.avm
+#   ERLC_INSTRUMENTED    instead of variants/erlc-instrumented
+#   INSTRUMENTATION_LOG  instead of instrumentation.txt
+# and INSTRUMENTATIONS is the list of the ways of counting to try, in order,
+# instead of all those below that apply to ARCH.
+#
 # The instrumentation is not neutral for a runtime that hands control to
 # generated code under its own register convention: it adds code, and calls,
 # at the top of every C function generated code enters. So there is more than
@@ -35,8 +43,11 @@ set -u
 ARCH="$1"
 PROFILE="$2"
 
-BUILD="AtomVM/build.pgo"
-ERLC="variants/erlc-instrumented"
+ATOMVM_DIR="${ATOMVM_DIR:-AtomVM}"
+AVM="${ERLC_AVM:-_build/erlc.avm}"
+ERLC="${ERLC_INSTRUMENTED:-variants/erlc-instrumented}"
+LOG="${INSTRUMENTATION_LOG:-instrumentation.txt}"
+BUILD="${ATOMVM_DIR}/build.pgo"
 
 diagnose() {
     echo "::group::Why the instrumented runtime ($1) does not work"
@@ -60,7 +71,7 @@ diagnose() {
     fi
     # The entry points of generated code, instrumented and as shipped.
     local binary sym
-    for binary in "${BUILD}/src/AtomVM" AtomVM/build.release/src/AtomVM; do
+    for binary in "${BUILD}/src/AtomVM" "${ATOMVM_DIR}/build.release/src/AtomVM"; do
         for sym in $(nm "${binary}" | awk '$3 ~ /^jit_(return|raise_error|allocate|term_compare)_pin/ { print $3 }'); do
             echo "--- ${binary}: ${sym}"
             objdump -d --no-show-raw-insn "--disassemble=${sym}" "${binary}" \
@@ -78,7 +89,7 @@ try() {
     rm -rf "${PROFILE}"
     # $ATOMVM_CMAKE_ARGS is a list of options, split on purpose.
     # shellcheck disable=SC2086
-    if ! cmake -S AtomVM -B "${BUILD}" -G Ninja ${ATOMVM_CMAKE_ARGS} \
+    if ! cmake -S "${ATOMVM_DIR}" -B "${BUILD}" -G Ninja ${ATOMVM_CMAKE_ARGS} \
             "-DCMAKE_C_FLAGS=${flags}" > configure-instrumented.log 2>&1; then
         cat configure-instrumented.log
         echo "::endgroup::"
@@ -89,7 +100,7 @@ try() {
         echo "::endgroup::"
         return 1
     fi
-    ./splice_erlc.sh "${BUILD}/src/AtomVM" _build/erlc.avm "${ERLC}"
+    ./splice_erlc.sh "${BUILD}/src/AtomVM" "${AVM}" "${ERLC}"
     echo "::endgroup::"
     if timeout 600 ./smoke_test.sh "${PWD}/${ERLC}"; then
         return 0
@@ -102,25 +113,37 @@ try() {
 # the notes gcov needs to turn the profile into execution counts by function,
 # which count_runtime_calls.sh uses.
 GENERATE="-fprofile-generate=${PROFILE} -ftest-coverage"
-NAMES=(atomic)
-FLAGS=("${GENERATE} -fprofile-update=atomic")
-if [ "${ARCH}" = "aarch64" ]; then
-    NAMES+=(atomic-inline)
-    FLAGS+=("${GENERATE} -fprofile-update=atomic -mno-outline-atomics")
-fi
-NAMES+=(single single-edges)
-FLAGS+=("${GENERATE} -fprofile-update=single"
-        "${GENERATE} -fprofile-update=single -fno-profile-values")
+flags_of() {
+    case "$1" in
+        atomic) echo "-fprofile-update=atomic" ;;
+        atomic-inline) echo "-fprofile-update=atomic -mno-outline-atomics" ;;
+        single) echo "-fprofile-update=single" ;;
+        single-edges) echo "-fprofile-update=single -fno-profile-values" ;;
+        *) return 1 ;;
+    esac
+}
 
-: > instrumentation.txt
-for i in "${!NAMES[@]}"; do
-    if try "${NAMES[$i]}" "${FLAGS[$i]}"; then
-        echo "instrumentation: ${NAMES[$i]} (${FLAGS[$i]#"${GENERATE} "})" | tee -a instrumentation.txt
+if [ -z "${INSTRUMENTATIONS:-}" ]; then
+    if [ "${ARCH}" = "aarch64" ]; then
+        INSTRUMENTATIONS="atomic atomic-inline single single-edges"
+    else
+        INSTRUMENTATIONS="atomic single single-edges"
+    fi
+fi
+
+: > "${LOG}"
+for name in ${INSTRUMENTATIONS}; do
+    if ! flags="$(flags_of "${name}")"; then
+        echo "FAIL: ${name} is not a way of counting this script knows" >&2
+        exit 1
+    fi
+    if try "${name}" "${GENERATE} ${flags}"; then
+        echo "instrumentation: ${name} (${flags})" | tee -a "${LOG}"
         # What the smoke test compiled is not part of the training.
         rm -rf "${PROFILE}"
         exit 0
     fi
-    echo "instrumentation: ${NAMES[$i]} does not work" | tee -a instrumentation.txt
+    echo "instrumentation: ${name} does not work" | tee -a "${LOG}"
 done
 
 echo "FAIL: no instrumented runtime can compile" >&2
