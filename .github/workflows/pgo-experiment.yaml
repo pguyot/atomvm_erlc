@@ -1,0 +1,337 @@
+#
+#  Copyright 2026 Paul Guyot <pguyot@kallisys.net>
+#
+#  SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+#
+
+# Experiment: is a profile-guided build of the AtomVM runtime worth having on
+# Linux, where the standalone erlc is slower than BEAM's on whole applications
+# (0.81-0.90x), and where does that time go?
+#
+# Most of an erlc run is spent in the C runtime (maps, garbage collection,
+# term comparison) rather than in generated code, so how the C code is laid
+# out and inlined may matter. Compiler choice, LTO and -mtune were tried
+# before (arm-experiment.yaml) and made no difference; PGO was not.
+#
+# Each job builds, on one machine:
+#
+#   base   the runtime as build-erlc.yaml ships it (Release, LTO)
+#   same   a copy of base, timed as if it were another build: whatever
+#          base/same reads is the noise a base/pgo ratio has to exceed
+#   pgo    the same, compiled with the profile of an instrumented runtime
+#          compiling PGO_TRAIN_APPS -- one application, so that every other
+#          application of the benchmark is code the profile has not seen
+#
+# All get the same erlc.avm, so the Erlang side (the compiler and its
+# precompiled native code) is the same bytes and only the C build differs.
+# bench_otp_ab.py then times BEAM erlc and the three of them back to back on
+# every application of the OTP tree, and checks that they emit the same
+# .beam files. Two jobs would not do: they do not get the same machine.
+#
+# The profile itself is put to a second use: it counts exactly how many times
+# generated code called each entry point of the C runtime.
+#
+# Last, perf counts instructions and profiles BEAM and both builds on the
+# same work, to rank what is left: Erlang functions are named in the generated
+# code of both virtual machines, so they can be compared one by one. This
+# step is allowed to fail: hosted x86_64 runners have no PMU (the counters
+# are then missing, the profile is not), and perf itself may not install.
+
+name: PGO experiment
+
+on:
+  push:
+    branches:
+      - 'w52/pgo-experiment'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ATOMVM_REPOSITORY: "pguyot/AtomVM"
+  ATOMVM_REF: "w30/jit-edge"
+  OTP_VERSION: "29"
+  OTP_SOURCE_REF: "OTP-29.0"
+  REBAR3_VERSION: "3.25.1"
+  BENCH_RUNS: "3"
+  PGO_TRAIN_APPS: "compiler"
+  PERF_STAT_APPS: "compiler kernel stdlib"
+  PERF_RECORD_APPS: "compiler stdlib kernel"
+
+jobs:
+  experiment:
+    name: ${{ matrix.os }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: "ubuntu-24.04", arch: "x86_64" }
+          - { os: "ubuntu-24.04-arm", arch: "aarch64" }
+
+    steps:
+      - name: Checkout atomvm_erlc
+        uses: actions/checkout@v4
+
+      - name: Checkout AtomVM (${{ env.ATOMVM_REF }})
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ATOMVM_REPOSITORY }}
+          ref: ${{ env.ATOMVM_REF }}
+          path: AtomVM
+
+      - name: Record AtomVM revision and machine
+        run: |
+          echo "ATOMVM_SHA=$(git -C AtomVM rev-parse HEAD)" >> "$GITHUB_ENV"
+          {
+            lscpu | grep -E '^(Architecture|Vendor ID|Model name|CPU\(s\)|Thread|L1d|L2|L3)' || true
+            gcc --version | head -1
+            uname -r
+          } | tee machine.txt
+
+      - name: Install Erlang/OTP ${{ env.OTP_VERSION }}
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          rebar3-version: ${{ env.REBAR3_VERSION }}
+          version-type: loose
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gperf zlib1g-dev libmbedtls-dev libpcre2-dev
+
+      # The options of build-erlc.yaml's native Linux build, kept in one place
+      # because two build directories are configured with them below.
+      - name: Collect the CMake options of the shipped build
+        run: |
+          ZLIB_A="$(gcc -print-file-name=libz.a)"
+          PCRE2_A="$(gcc -print-file-name=libpcre2-8.a)"
+          for lib in "$ZLIB_A" "$PCRE2_A"; do
+            case "$lib" in
+              /*) ;;
+              *)
+                echo "FAIL: $lib not found as a static archive"
+                exit 1
+                ;;
+            esac
+          done
+          ARGS="-DCMAKE_BUILD_TYPE=Release"
+          ARGS="$ARGS -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON"
+          ARGS="$ARGS -DAVM_BUILD_RUNTIME_ONLY=ON"
+          ARGS="$ARGS -DAVM_DISABLE_JIT=OFF"
+          ARGS="$ARGS -DAVM_PRECOMPILED_TARGETS=${{ matrix.arch }}"
+          ARGS="$ARGS -DAVM_STATIC_MBEDTLS=ON"
+          ARGS="$ARGS -DCMAKE_DISABLE_FIND_PACKAGE_MbedTLS=ON"
+          ARGS="$ARGS -DCMAKE_EXE_LINKER_FLAGS=-static"
+          ARGS="$ARGS -DZLIB_INCLUDE_DIR=/usr/include"
+          ARGS="$ARGS -DZLIB_LIBRARY=${ZLIB_A}"
+          ARGS="$ARGS -DPCRE2_8_LIBRARY=${PCRE2_A}"
+          echo "ATOMVM_CMAKE_ARGS=$ARGS" >> "$GITHUB_ENV"
+
+      - name: Build the shipped runtime and erlc (base)
+        run: |
+          set -o pipefail
+          cmake -S AtomVM -B AtomVM/build.release -G Ninja $ATOMVM_CMAKE_ARGS 2>&1 | tee configure.log
+          if grep -q "Could NOT find MbedTLS" configure.log; then
+            echo "FAIL: Mbed-TLS was not detected, erlang:md5/1 would be unavailable"
+            exit 1
+          fi
+          cmake --build AtomVM/build.release --target AtomVM PackBEAM atomvmlib
+          ATOMVM_BUILD="${GITHUB_WORKSPACE}/AtomVM/build.release" TARGET="${{ matrix.arch }}" ./build_erlc.sh
+          mkdir -p variants
+          cp _build/erlc variants/erlc-base
+          cp _build/erlc variants/erlc-same
+          ./smoke_test.sh "${GITHUB_WORKSPACE}/variants/erlc-base"
+
+      - name: Checkout Erlang/OTP ${{ env.OTP_SOURCE_REF }} source
+        uses: actions/checkout@v4
+        with:
+          repository: erlang/otp
+          ref: ${{ env.OTP_SOURCE_REF }}
+          path: otp
+          fetch-depth: 1
+
+      - name: Generate stdlib's build-time sources
+        run: ./generate_otp_sources.sh otp
+
+      # GCC names each profile data file after the absolute path of its object
+      # file. The build that reads the profile must therefore produce its
+      # objects at the same paths, which is why it reuses this build directory
+      # instead of getting its own.
+      #
+      # build_instrumented.sh knows several ways of counting and keeps the
+      # first whose runtime still compiles; see there for why that is needed.
+      - name: Build the instrumented runtime
+        run: |
+          PGO_PROFILE="${GITHUB_WORKSPACE}/pgo-profile"
+          echo "PGO_PROFILE=${PGO_PROFILE}" >> "$GITHUB_ENV"
+          ./build_instrumented.sh "${{ matrix.arch }}" "${PGO_PROFILE}"
+
+      # The profile is written when the process exits, so one batched compile
+      # per training application is one profile dump, merged into the last.
+      - name: Collect the profile (${{ env.PGO_TRAIN_APPS }})
+        run: |
+          python3 -u - <<'EOF'
+          import os
+          import sys
+          from pathlib import Path
+          import bench_otp_erlc as corpus
+
+          otp = Path("otp")
+          erlc = os.path.abspath("variants/erlc-instrumented")
+          wanted = os.environ["PGO_TRAIN_APPS"].split()
+          inc_base = corpus.base_includes(otp)
+          trained = 0
+          for app, srcdir in corpus.apps(otp):
+              if app not in wanted:
+                  continue
+              files = sorted(srcdir.glob("*.erl"))
+              inc = (["-I", str(srcdir), "-I", str(srcdir.parent / "include")]
+                     + inc_base + corpus.APP_MACROS.get(app, []))
+              elapsed, produced = corpus.compile_batch(erlc, files, inc, 3600)
+              print(f"{app}: {len(produced)}/{len(files)} files in {elapsed:.1f}s")
+              trained += len(produced)
+          if not trained:
+              sys.exit("FAIL: the instrumented erlc compiled nothing")
+          EOF
+          COUNT="$(find "${PGO_PROFILE}" -name '*.gcda' | wc -l)"
+          echo "profile: ${COUNT} data files, $(du -sh "${PGO_PROFILE}" | cut -f1)"
+          if [ "${COUNT}" -eq 0 ]; then
+            echo "FAIL: the instrumented runtime wrote no profile"
+            exit 1
+          fi
+
+      # The profile is also an exact count of how many times every C function
+      # ran, which says how often generated code leaves native code and for
+      # what. Allowed to fail: nothing below depends on it.
+      - name: Count the calls generated code made into the runtime
+        continue-on-error: true
+        run: |
+          ./count_runtime_calls.sh AtomVM/build.pgo "${PGO_PROFILE}" 70 2>&1 | tee runtime-calls.txt
+          {
+            echo "### ${{ matrix.os }} (${{ matrix.arch }}) -- calls into the runtime while compiling: ${PGO_TRAIN_APPS}"
+            echo
+            echo '```'
+            cat runtime-calls.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # -fprofile-correction tolerates the few counters that are inconsistent
+      # even with atomic updates (a thread still running while the profile is
+      # dumped). A profile that does not match its function is an error to GCC
+      # by default; it is demoted to a warning and counted, like an object
+      # with no profile at all, which is only ever a warning: a build that
+      # silently found no profile would measure as "PGO changes nothing".
+      - name: Build the profile-guided runtime and erlc (pgo)
+        run: |
+          set -o pipefail
+          cmake -S AtomVM -B AtomVM/build.pgo -G Ninja $ATOMVM_CMAKE_ARGS \
+            "-DCMAKE_C_FLAGS=-fprofile-use=${PGO_PROFILE} -fprofile-correction -Wno-error=coverage-mismatch" \
+            > configure-pgo.log 2>&1 || { cat configure-pgo.log; exit 1; }
+          cmake --build AtomVM/build.pgo --target AtomVM 2>&1 | tee pgo-build.log
+          ./splice_erlc.sh AtomVM/build.pgo/src/AtomVM _build/erlc.avm variants/erlc-pgo
+          ./smoke_test.sh "${GITHUB_WORKSPACE}/variants/erlc-pgo"
+          {
+            cat instrumentation.txt
+            echo "objects without a profile: $(grep -c 'Wmissing-profile' pgo-build.log || true)"
+            echo "profile mismatches:        $(grep -c 'Wcoverage-mismatch' pgo-build.log || true)"
+            echo "cold-split functions:      base $(nm AtomVM/build.release/src/AtomVM | grep -c '\.cold' || true)," \
+                 "pgo $(nm AtomVM/build.pgo/src/AtomVM | grep -c '\.cold' || true)"
+            size AtomVM/build.release/src/AtomVM AtomVM/build.pgo/src/AtomVM
+          } | tee pgo-build-summary.txt
+          grep -m5 -e 'Wmissing-profile' -e 'Wcoverage-mismatch' pgo-build.log || true
+
+      # A non-zero status here means the builds disagree on a .beam file or a
+      # batch did not finish, either of which invalidates the timings. It fails
+      # the step, after the summary is written, and the steps below still run.
+      - name: Benchmark BEAM, base, same and pgo on whole applications
+        run: |
+          set +e
+          python3 -u bench_otp_ab.py \
+            --otp otp \
+            --runs "${BENCH_RUNS}" \
+            --beam-erlc "$(command -v erlc)" \
+            --variant "base=${GITHUB_WORKSPACE}/variants/erlc-base" \
+            --variant "same=${GITHUB_WORKSPACE}/variants/erlc-same" \
+            --variant "pgo=${GITHUB_WORKSPACE}/variants/erlc-pgo" \
+            --save-json results.json 2>&1 | tee bench.txt
+          STATUS="${PIPESTATUS[0]}"
+          {
+            echo "### ${{ matrix.os }} (${{ matrix.arch }}) -- BEAM, base, same (a copy of base) and pgo, whole applications"
+            echo
+            echo "AtomVM \`${ATOMVM_SHA}\` (\`${ATOMVM_REF}\`), OTP ${OTP_VERSION}, ${OTP_SOURCE_REF} source tree."
+            echo "The profile was collected compiling: ${PGO_TRAIN_APPS}."
+            echo
+            echo '```'
+            cat machine.txt
+            echo
+            cat pgo-build-summary.txt
+            echo
+            cat bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${STATUS}"
+
+      - name: Count instructions and profile with perf
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set +e
+          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" \
+            || sudo apt-get install -y linux-tools-generic
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          # /usr/bin/perf is a wrapper that refuses to run when the package
+          # does not match the running kernel exactly; the binary it would
+          # have started works fine.
+          PERF="$(ls -d /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools/*/perf 2>/dev/null | sort -V | tail -1)"
+          if [ ! -x "${PERF}" ]; then
+            PERF="$(command -v perf)"
+          fi
+          echo "using perf: ${PERF}"
+          python3 -u perf_otp_erlc.py \
+            --perf "${PERF}" \
+            --results results.json \
+            --beam-erlc "$(command -v erlc)" \
+            --variant "base=${GITHUB_WORKSPACE}/variants/erlc-base" \
+            --variant "pgo=${GITHUB_WORKSPACE}/variants/erlc-pgo" \
+            --archive _build/erlc.avm \
+            --arch "${{ matrix.arch }}" \
+            --stat-apps "${PERF_STAT_APPS}" \
+            --record-apps "${PERF_RECORD_APPS}" \
+            --out perf 2>&1 | tee perf.log
+          {
+            echo "### ${{ matrix.os }} (${{ matrix.arch }}) -- perf"
+            echo
+            echo '```'
+            cat perf/stat.txt
+            echo '```'
+            for table in perf/generated-*.txt; do
+              [ -f "${table}" ] || continue
+              echo
+              echo '```'
+              cat "${table}"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pgo-experiment-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            machine.txt
+            instrumentation.txt
+            runtime-calls.txt
+            bench.txt
+            results.json
+            pgo-build.log
+            pgo-build-summary.txt
+            perf.log
+            perf/
+          if-no-files-found: warn

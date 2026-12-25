@@ -26,12 +26,8 @@
 
 name: Build erlc binaries
 
+# Experiment branch: only pgo-experiment.yaml runs on a push here.
 on:
-  push:
-    branches:
-      - main
-      - 'w[0-9][0-9]/**'
-  pull_request:
   workflow_dispatch:
 
 concurrency:
