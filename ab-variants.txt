@@ -14,3 +14,5 @@
 edge w30/jit-edge
 same w30/jit-edge
 mapiter w52/chunked-map-iteration
+mapone ad1a3b065db5915160ac581751c25d2d5c795c96
+ccalls w52/jit-fewer-c-calls
