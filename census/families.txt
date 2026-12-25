@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+#
+# How ab_census.py groups the instructions of the two virtual machines, so that
+# they can be compared although each has its own.
+#
+# A family begins with its name in square brackets. A line in it has the side,
+# atomvm or beam, and names. With * and ? a name is a pattern; it is used for
+# what no line names exactly, and the first pattern of the file that matches
+# wins. Whatever is not named here is counted as "other" and listed at the end
+# of the report.
+#
+# atomvm  Names of generic opcodes. For the opcodes that call a function by its
+#         number the function follows: gc_bif2:+ or bif1:hd. The calls are
+#         split the same way: call_ext:bif calls a function that is a BIF in
+#         BEAM, whatever it is in AtomVM. A sequence the compiler translates as
+#         one (is_tuple&test_arity) is in the family of its first opcode.
+#         shared:NAME is code at the end of a module that instructions call.
+# beam    Names of the specific instructions the loader makes of the opcodes;
+#         the letters after the last _ are the kinds of their operands.
+#         shared:NAME is a fragment that the code of all modules calls, with
+#         the branches that lead to it.
+#
+# Report again with a changed file, without another run:
+#
+#   ab_census.py report --atomvm APP-atomvm --beam APP-beam --families FILE
+
+[calls and returns]
+atomvm call call_last call_only call_ext call_ext_last call_ext_only call_fun call_fun2 return
+atomvm apply apply_last func_info (jump*
+beam   i_call_f i_call_last_ft i_call_only_f i_call_ext_e i_call_ext_last_et i_call_ext_only_e
+beam   i_call_fun* i_apply* apply_t apply_last_tt return i_test_yield i_breakpoint_trampoline
+beam   move_call_last_ydft move_call_ext_last_ydet move_deallocate_return i_lambda_trampoline_*
+beam   i_func_info_* i_func_label_L func_line_I i_validate_t
+beam   shared:i_breakpoint_trampoline_shared shared:dispatch_return shared:apply_fun_shared
+beam   shared:export_trampoline shared:unloaded_fun shared:i_func_info_shared
+
+[moves]
+# What AtomVM emits at a label loads the registers that a loop keeps its
+# variables in.
+atomvm move swap label
+beam   i_move_sd store_two_values_* load_two_xregs_* swap_dd swap2_* swap3_* swap4_*
+
+[tuple access]
+atomvm get_tuple_element set_tuple_element bif2:element bif1:tuple_size get_record_*
+beam   load_tuple_ptr_s i_get_tuple_element_* get_two_tuple_elements_* get_tuple_element_swap_*
+beam   set_tuple_element_* bif_element_* bif_tuple_size_* get_record_field_*
+beam   i_get_record_elements_*
+beam   shared:bif_element_* shared:bif_tuple_size_* shared:handle_element_error_shared
+
+[tuple construction]
+atomvm put_tuple2 update_record put_record
+beam   put_tuple2_* update_record_* i_create_*native_record_* i_update_native_record_*
+beam   shared:store_unaligned
+
+[list operations]
+atomvm get_list get_hd get_tl put_list bif1:hd bif1:tl gc_bif1:length
+beam   get_list_* get_hd_* get_tl_* put_list_* put_list2_* put_list_deallocate_* bif_hd_* bif_tl_*
+beam   i_length_*
+beam   shared:i_length_* shared:handle_hd_error shared:handle_tl_error
+
+[type tests]
+atomvm is_integer is_float is_number is_atom is_pid is_reference is_port is_nil is_binary is_bitstr
+atomvm is_list is_nonempty_list is_tuple test_arity is_tagged_tuple is_function is_function2
+atomvm is_boolean is_map is_any_native_record is_native_record is_record_accessible bif1:is_*
+beam   is_integer_* is_float_* is_number_* is_atom_* is_pid_* is_reference_* is_port_* is_nil_*
+beam   is_binary_* is_bitstring_* is_list_* is_nonempty_list_* i_is_tuple_* i_test_arity_*
+beam   i_is_tagged_tuple_* is_function_* is_function2_* is_boolean_* is_map_*
+beam   is_any_native_record_* is_native_record_* is_record_accessible_*
+
+[comparisons]
+atomvm is_lt is_ge is_eq is_ne is_eq_exact is_ne_exact
+atomvm bif2:=:= bif2:=/= bif2:== bif2:/= bif2:< bif2:=< bif2:> bif2:>= bif2:min bif2:max
+atomvm bif1:not bif2:and bif2:or bif2:xor
+atomvm shared:emit_compare_stub_body
+beam   is_lt_* is_ge_* is_eq_* is_ne_* is_int_ge_* is_int_in_range_* is_in_range_*
+beam   bif_is_eq_* bif_is_ne_* bif_is_lt_* bif_is_ge_* bif_min_* bif_max_*
+beam   bif_not_* bif_and_* bif_or_*
+beam   shared:arith_compare_shared shared:is_eq_exact_* shared:bif_is_eq_* shared:bif_is_ne_*
+beam   shared:is_in_range_shared shared:is_ge_lt_shared shared:handle_not_error
+beam   shared:handle_and_error shared:handle_or_error
+
+[select_val]
+atomvm select_val select_tuple_arity jump
+beam   i_select_val_* i_select_tuple_arity_* i_jump_on_val_* jump_f
+
+[arithmetic]
+atomvm gc_bif1:- gc_bif1:bnot gc_bif2:+ gc_bif2:- gc_bif2:* gc_bif2:div gc_bif2:rem gc_bif2:band
+atomvm gc_bif2:bor gc_bif2:bxor gc_bif2:bsl gc_bif2:bsr fmove fconv fadd fsub fmul fdiv fnegate
+beam   i_plus_* i_minus_* i_unary_minus_* i_mul_add_* i_m_div_* i_int_div_* i_rem_* i_div_rem_*
+beam   i_rem_div_* i_band_* i_bor_* i_bxor_* i_bnot_* i_bsl_* i_bsr_*
+beam   fconv_* fload_* fstore_* i_fadd_* i_fsub_* i_fmul_* i_fdiv_* i_fnegate_*
+beam   shared:plus_body_shared shared:minus_body_shared shared:unary_minus_body_shared
+beam   shared:mul_* shared:int_div_rem_* shared:i_band_* shared:i_bor_* shared:i_bxor_*
+beam   shared:i_bnot_* shared:i_bsl_* shared:i_bsr_* shared:int128_to_big_shared
+beam   shared:fconv_shared shared:check_float_error
+
+[map operations]
+atomvm put_map_assoc put_map_exact has_map_fields get_map_elements
+atomvm bif2:map_get bif2:is_map_key gc_bif1:map_size bif1:map_size
+atomvm shared:emit_map_get_stub_body
+beam   update_map_* new_map_* i_new_small_map_lit_* i_get_map_element* i_get_hash_*
+beam   bif_map_get_* bif_is_map_key_* bif_map_size_*
+beam   shared:update_map_* shared:new_map_shared shared:i_get_map_element* shared:handle_map_*
+
+[binaries]
+atomvm bs_* gc_bif1:byte_size gc_bif1:bit_size
+beam   bs_* i_bs_* bif_byte_size_* bif_bit_size_*
+beam   shared:bs_* shared:construct_utf8_shared shared:get_sint64_shared
+beam   shared:bif_bit_size_body shared:bif_byte_size_body
+
+[allocation and GC tests]
+atomvm allocate allocate_heap test_heap deallocate trim init_yregs
+beam   allocate_tt allocate_heap_tIt test_heap_It deallocate_t trim_tt init_yregs_I
+beam   move_trim_* move_two_trim_*
+beam   shared:garbage_collect
+
+[exceptions]
+atomvm catch catch_end try try_end try_case try_case_end raise raw_raise build_stacktrace
+atomvm badmatch if_end case_end badrecord shared:raise
+beam   catch_yH catch_end_y try_case_y try_end_* try_case_end_s raise_ss raw_raise
+beam   build_stacktrace badmatch_s if_end case_end_s badrecord_s system_limit_body
+beam   shared:catch_end_shared shared:raise_* shared:handle_call_fun_error
+
+[BIF calls]
+atomvm call_ext:bif call_ext_last:bif call_ext_only:bif bif?:* gc_bif?:*
+beam   call_light_bif_be call_bif_* call_nif_* i_bif1_* i_bif2_* i_bif3_* nofail_bif*
+beam   self_d node_d bif_node_jSd
+beam   shared:call_light_bif_shared shared:call_bif_shared shared:call_nif_* shared:bif_nif_epilogue
+beam   shared:bif_export_trap shared:dispatch_bif shared:dispatch_nif shared:i_bif_*
+
+[other]
+# funs, messages, the scheduler, and what has no code or is not an instruction
+atomvm make_fun3 line int_code_end executable_line debug_line (end) on_load nif_start
+atomvm send remove_message timeout loop_rec loop_rec_end wait wait_timeout
+atomvm recv_marker_bind recv_marker_clear recv_marker_reserve recv_marker_use
+beam   i_get_sd i_make_fun3_* label_L aligned_label_Lt line_I int_code_end mark_unreachable i_flush_stubs
+beam   empty_func_line executable_line_II on_load (module* (veneers*
+beam   send remove_message timeout timeout_locked i_loop_rec_f loop_rec_end_f wait_*
+beam   recv_marker_* i_perf_counter i_yield i_hibernate normal_exit continue_exit
+beam   call_error_handler return_trace i_return_to_trace i_call_trace_return
+beam   shared:process_main shared:context_switch* shared:do_schedule shared:i_test_yield_shared
+beam   shared:(C* shared:i_loop_rec_shared shared:process_exit shared:dispatch_save_calls_*

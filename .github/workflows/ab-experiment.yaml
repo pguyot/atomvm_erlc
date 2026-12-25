@@ -25,6 +25,12 @@
 #   calls     how many times generated code called each function of the C
 #             runtime, exactly, from an instrumented build of every variant
 #             (optional, AB_COUNT_CALLS)
+#   census    how many machine instructions the generated code of the reference
+#             and of BEAM executes for each BEAM opcode, in total and per
+#             execution of the opcode, exactly, from a run of both in an
+#             emulator that counts (aarch64 only, optional,
+#             AB_OPCODE_CENSUS_APPS; see ab_census.sh). census/families.txt has
+#             the groups of opcodes in which the two are compared
 #
 # Everything goes to the summary of the run and, in ab-results/, to an
 # artifact. An optional part that fails does not fail the job. Variants that
@@ -55,6 +61,8 @@ env:
   # "true" to count the calls into the runtime; it takes one more build of
   # every variant.
   AB_COUNT_CALLS: "true"
+  # Applications for the census of opcodes; empty for none.
+  AB_OPCODE_CENSUS_APPS: "compiler"
 
 jobs:
   experiment:
@@ -330,6 +338,36 @@ jobs:
             echo '```'
             cat ab-results/runtime-calls.txt
             echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${STATUS}"
+
+      # QEMU's plugins are not in Ubuntu's packages. This takes two minutes.
+      - name: Build the instruction counter
+        id: counter
+        if: ${{ !cancelled() && steps.bench.outcome == 'success' && env.AB_OPCODE_CENSUS_APPS != '' && matrix.arch == 'aarch64' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          sudo apt-get install -y libglib2.0-dev ninja-build pkg-config python3-venv
+          census/build_counter.sh ab-build/counter
+
+      - name: Count the instructions by opcode (${{ env.AB_OPCODE_CENSUS_APPS }})
+        if: ${{ !cancelled() && steps.counter.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          STATUS=0
+          # The apps are a list, split on purpose.
+          CENSUS_TOOLS=ab-build/counter ./ab_census.sh "${AB_NAMES%% *}" "${{ matrix.arch }}" \
+            ab-results/census ${AB_OPCODE_CENSUS_APPS} || STATUS=$?
+          {
+            echo "### ${{ matrix.os }} (${{ matrix.arch }}) -- instructions by opcode, ${AB_NAMES%% *} and BEAM"
+            for table in ab-results/census/census-*.txt; do
+              echo
+              echo '```'
+              cat "${table}" || echo "there is no census, see the log"
+              echo '```'
+            done
           } >> "$GITHUB_STEP_SUMMARY"
           exit "${STATUS}"
 

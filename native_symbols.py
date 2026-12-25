@@ -128,6 +128,10 @@ def load(path, arch):
         archive = f.read()
     modules = {}
     for module, beam in _beams(archive):
+        # The runtime loads the first module of a name, and erlc.avm has some
+        # twice: OTP's string, for one, comes before that of atomvmlib.
+        if module in modules:
+            continue
         chunks = _chunks(beam)
         if "avmN" not in chunks or "AtU8" not in chunks:
             continue
