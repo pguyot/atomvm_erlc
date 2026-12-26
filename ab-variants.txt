@@ -11,10 +11,7 @@
 # Every variant is built on its own, so the same REF under two names measures
 # the noise a difference has to exceed.
 
-block3 dc8088a3840fd7363c562e1a052e132e865e187c
-maps 398f06524ba54774d6fd2445c6a24887cccdae50
-form2b 369dbf03383ffa91a743542b6b0a9200a5c4682f
-nifstub da22961a983006fe91753a16f7c07002cf82435a
-x86s0 afa5d1e3ad890450dd72df5e3b92402855d4493c
 integ6 01515f4385a9fd39d89f4f7eda2d6f998e0c67dc
-integ6copy f88120519cd69f22c9baeebd22d4e11a65a4d6e7
+trunk1 09a56e6b45abf24e06033fefb985a06653c51f5e
+trunk2 92533a06a6e00fd20e73e8bb70d0e577d0165be0
+trunk3 420b9fc13e913fb1b22adab808b9d1663b75146b
