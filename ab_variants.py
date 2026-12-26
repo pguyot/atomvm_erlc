@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 VARIANTS_FILE = "ab-variants.txt"
-MAX_VARIANTS = 6
+MAX_VARIANTS = 7
 MAX_NAME = 16
 
 NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
