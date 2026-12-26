@@ -27,6 +27,7 @@
 [calls and returns]
 atomvm call call_last call_only call_ext call_ext_last call_ext_only call_fun call_fun2 return
 atomvm apply apply_last func_info (jump*
+atomvm shared:emit_return_to_other_module_stub shared:fun
 beam   i_call_f i_call_last_ft i_call_only_f i_call_ext_e i_call_ext_last_et i_call_ext_only_e
 beam   i_call_fun* i_apply* apply_t apply_last_tt return i_test_yield i_breakpoint_trampoline
 beam   move_call_last_ydft move_call_ext_last_ydet move_deallocate_return i_lambda_trampoline_*
