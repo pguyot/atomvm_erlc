@@ -67,7 +67,7 @@ env:
   # Applications for the census of opcodes; empty for none.
   AB_OPCODE_CENSUS_APPS: "compiler"
   # The variant whose generated code is counted; empty for the reference.
-  AB_OPCODE_CENSUS_VARIANT: "slots2b"
+  AB_OPCODE_CENSUS_VARIANT: "form2"
 
 jobs:
   experiment:
@@ -263,7 +263,7 @@ jobs:
 
       - name: Count hardware events (${{ env.PERF_STAT_APPS }})
         if: ${{ !cancelled() && steps.bench.outcome == 'success' }}
-        timeout-minutes: 45
+        timeout-minutes: 80
         run: |
           VARIANTS=()
           for name in ${AB_NAMES}; do
