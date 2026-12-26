@@ -11,7 +11,7 @@
 # Every variant is built on its own, so the same REF under two names measures
 # the noise a difference has to exceed.
 
-edge w30/jit-edge
 stage6 b6e9f2502a4257a3d48c3c04f462e00743fb3f9f
-yield 4060aacfb5734b0c8b011e1165b0349d270a1c4e
-block e7c527bfbe5195f6e26d72c04b9e01e305fa2566
+yield c53dcbb287cfe330e910e0a61fb87c1ed17464a6
+block1 b433541064cda73fcc18b9dca4b9245a99549470
+block3 b0293fa15029ce067fb45563e35caac22a3d134e
