@@ -65,9 +65,9 @@ env:
   # every variant.
   AB_COUNT_CALLS: "false"
   # Applications for the census of opcodes; empty for none.
-  AB_OPCODE_CENSUS_APPS: "compiler"
+  AB_OPCODE_CENSUS_APPS: ""
   # The variant whose generated code is counted; empty for the reference.
-  AB_OPCODE_CENSUS_VARIANT: "trunk3"
+  AB_OPCODE_CENSUS_VARIANT: "trunk5"
 
 jobs:
   experiment:
