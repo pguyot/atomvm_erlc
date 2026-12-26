@@ -5,7 +5,7 @@
 #         name once
 #   REF   a branch, tag or commit of ATOMVM_REPOSITORY
 #
-# The first variant is the reference the others are compared with. One to five
+# The first variant is the reference the others are compared with. One to six
 # variants; each one adds about 15 minutes to a job. A '#' starts a comment.
 #
 # Every variant is built on its own, so the same REF under two names measures
