@@ -12,5 +12,5 @@
 # the noise a difference has to exceed.
 
 edge w30/jit-edge
-integ3 deaab0e1ba3fa08c7c78d053d42adefb644dabcb
-peep 78456dfa95b98e3dfa9dc1a9d0850b08171d765f
+peep 15a324d0f3ed009d322587a2a1cc28ec5ee3f1f1
+integ4 42a9259e067b0038d12f5f745c20eac1633ee519
