@@ -60,20 +60,20 @@ env:
   # tell 0.3% of instructions or 1.3% of cycles from noise.
   PERF_STAT_RUNS: "6"
   # Applications to profile; empty for none.
-  AB_PROFILE_APPS: "compiler"
+  AB_PROFILE_APPS: ""
   # "true" to count the calls into the runtime; it takes one more build of
   # every variant.
-  AB_COUNT_CALLS: "true"
+  AB_COUNT_CALLS: "false"
   # Applications for the census of opcodes; empty for none.
   AB_OPCODE_CENSUS_APPS: "compiler"
   # The variant whose generated code is counted; empty for the reference.
-  AB_OPCODE_CENSUS_VARIANT: "form2"
+  AB_OPCODE_CENSUS_VARIANT: "form2b"
 
 jobs:
   experiment:
     name: ${{ matrix.os }} (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -263,7 +263,7 @@ jobs:
 
       - name: Count hardware events (${{ env.PERF_STAT_APPS }})
         if: ${{ !cancelled() && steps.bench.outcome == 'success' }}
-        timeout-minutes: 80
+        timeout-minutes: 130
         run: |
           VARIANTS=()
           for name in ${AB_NAMES}; do
