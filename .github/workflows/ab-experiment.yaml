@@ -19,12 +19,14 @@
 #   counters  instructions, cycles, branches, cache accesses, every variant
 #             several times (ab_perf_stat.py). The hosted aarch64 runner has a
 #             PMU, and its instruction counts tell variants apart that no
-#             timing can. The x86_64 one has none: only the CPU time is left
-#   counts    what the x86_64 job has instead: how many instructions every
-#             variant executes to compile one application, in total, in
-#             generated code and in the C runtime, exactly, in an emulator
-#             that counts (x86_64 only, optional, AB_INSTRUCTIONS_APP; see
-#             ab_instructions.py)
+#             timing can. The x86_64 one may have none: only the CPU time is
+#             left then
+#   counts    how many instructions every variant executes to compile one
+#             application, in total, in generated code and in each function of
+#             the C runtime, exactly, in an emulator that counts (optional,
+#             AB_INSTRUCTIONS_APP; see ab_instructions.py). On aarch64 only the
+#             reference is counted, and a job of its own compares it with the
+#             one of x86_64, function by function (ab_join_functions.py)
 #   profile   how the time splits between generated code, the C runtime and
 #             the kernel, by module and function (optional, AB_PROFILE_APPS)
 #   calls     how many times generated code called each function of the C
@@ -64,7 +66,7 @@ env:
   # Runs of every variant for the hardware counters. Two were not enough to
   # tell 0.3% of instructions or 1.3% of cycles from noise.
   PERF_STAT_RUNS: "6"
-  # The application whose instructions are counted on x86_64; empty for none.
+  # The application whose instructions are counted; empty for none.
   AB_INSTRUCTIONS_APP: "compiler"
   # Applications to profile; empty for none.
   AB_PROFILE_APPS: ""
@@ -359,8 +361,8 @@ jobs:
         id: counter
         if: >-
           ${{ !cancelled() && steps.bench.outcome == 'success' &&
-          ((matrix.arch == 'aarch64' && env.AB_OPCODE_CENSUS_APPS != '') ||
-          (matrix.arch == 'x86_64' && env.AB_INSTRUCTIONS_APP != '')) }}
+          (env.AB_INSTRUCTIONS_APP != '' ||
+          (matrix.arch == 'aarch64' && env.AB_OPCODE_CENSUS_APPS != '')) }}
         continue-on-error: true
         timeout-minutes: 20
         run: |
@@ -371,16 +373,21 @@ jobs:
       # count other builds than were timed. The timing is over at this point, so
       # nothing here can disturb it, and whatever fails here does not fail the
       # job. It also runs when there is no counter, to say so in the results.
+      # On aarch64 the variants are compared with the hardware counters, and the
+      # reference is counted for the comparison of the two processors.
       - name: Count the instructions (${{ env.AB_INSTRUCTIONS_APP }})
         if: >-
           ${{ !cancelled() && steps.bench.outcome == 'success' &&
-          matrix.arch == 'x86_64' && env.AB_INSTRUCTIONS_APP != '' }}
+          env.AB_INSTRUCTIONS_APP != '' }}
         continue-on-error: true
         timeout-minutes: 40
         run: |
           VARIANTS=()
           for name in ${AB_NAMES}; do
             VARIANTS+=(--variant "${name}=${GITHUB_WORKSPACE}/variants/erlc-${name}")
+            if [ "${{ matrix.arch }}" = "aarch64" ]; then
+              break
+            fi
           done
           STATUS=0
           python3 -u ab_instructions.py \
@@ -448,3 +455,57 @@ jobs:
             exit 1
           fi
           echo "OK"
+
+  # Where one build executes more instructions on one processor than on the
+  # other. Nothing here can fail the run: the measurements are done, and are in
+  # the artifacts of their jobs.
+  functions:
+    name: Compare the instructions of both processors
+    needs: experiment
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout atomvm_erlc
+        if: ${{ env.AB_INSTRUCTIONS_APP != '' }}
+        uses: actions/checkout@v4
+
+      - name: Download the results
+        if: ${{ env.AB_INSTRUCTIONS_APP != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ab-experiment-*
+          path: ab-both
+
+      - name: Compare
+        if: ${{ env.AB_INSTRUCTIONS_APP != '' }}
+        run: |
+          mkdir -p ab-results
+          STATUS=0
+          python3 ab_join_functions.py \
+            ab-both/ab-experiment-ubuntu-24.04-x86_64 \
+            ab-both/ab-experiment-ubuntu-24.04-arm-aarch64 \
+            --tsv ab-results/functions.tsv > ab-results/functions.txt || STATUS=$?
+          cat ab-results/functions.txt
+          {
+            echo "### x86_64 and aarch64 -- instructions executed, by C function"
+            echo
+            echo '```'
+            if [ "${STATUS}" -eq 0 ]; then
+              cat ab-results/functions.txt
+            else
+              echo "they could not be compared, see the log"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${STATUS}"
+
+      - name: Upload the comparison
+        if: ${{ !cancelled() && env.AB_INSTRUCTIONS_APP != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-functions
+          path: ab-results/
+          if-no-files-found: warn
