@@ -13,16 +13,17 @@
 %%
 %% - every clause of emit_pass that matches a binary, that is every opcode,
 %%   first calls census_recorder:opcode(Backend, BackendState, Bytecode)
-%% - the calls to the backend that emit the jump table, defer a block to the
-%%   end of the module, emit the deferred blocks, or branch to code already emitted, go
-%%   through the function of the same name in census_recorder, which gets the
-%%   backend as an additional first argument
+%% - the calls to the backend that emit the jump table and the code of the
+%%   imports, defer a block to the end of the module, emit the deferred blocks, or
+%%   branch to code already emitted, go through the function of the same name in
+%%   census_recorder, which gets the backend as an additional first argument
 -module(census_transform).
 
 -export([parse_transform/2]).
 
 -define(RECORDED, [
     {jump_table, 2},
+    {import_stubs, 1},
     {add_label, 2},
     {add_deferred_stub, 2},
     {add_deferred_raise, 5},

@@ -59,33 +59,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 TOOLS="$(cd "${CENSUS_TOOLS:?}" && pwd)"
 ROOT="${PWD}/$(python3 ab_variants.py --directory "${NAME}")"
 BUILD="${ROOT}/AtomVM/build.release"
-JIT="${ROOT}/AtomVM/libs/jit"
 WORK="${ROOT}/census"
 rm -rf "${WORK}"
-mkdir -p "${WORK}"/{jit,beams,tables,bin} "${OUTPUT}"
+mkdir -p "${WORK}/bin" "${OUTPUT}"
 OUTPUT="$(cd "${OUTPUT}" && pwd)"
 cp "${HERE}/census/families.txt" "${OUTPUT}/"
 
-echo "==> tables of the generated code of ${NAME}"
-erlc -o "${WORK}/jit" "${HERE}/census/census_transform.erl" "${HERE}/census/census_recorder.erl"
-erlc +debug_info -pa "${WORK}/jit" "+{parse_transform,census_transform}" \
-    -I "${JIT}/include" -I "${JIT}/src" -o "${WORK}/jit" "${JIT}/src/jit.erl"
-# The archive has the modules of the compiler, which build_erlc.sh collected,
-# and those of AtomVM's own libraries.
-BEAMS=()
-while read -r module; do
-    beam="${ROOT}/erlc/ebin/${module}.beam"
-    if [ ! -f "${beam}" ]; then
-        beam="$(find "${BUILD}/libs" -path "*/src/beams/${module}.beam" | head -1)"
-    fi
-    if [ -n "${beam}" ]; then
-        BEAMS+=("${beam}")
-    else
-        echo "::warning::census: there is no ${module}.beam without native code"
-    fi
-done < <(python3 ab_census.py modules --archive "variants/erlc-${NAME}.avm")
-erl -pa "${BUILD}/libs/jit/src/beams" -pa "${WORK}/jit" -noshell \
-    -s census_recorder -s init stop -- "${ARCH}" "${WORK}/beams" "${WORK}/tables" "${BEAMS[@]}"
+./ab_opcode_tables.sh "${NAME}" "${ARCH}" "${WORK}"
 
 # erlc starts erl, erl starts erlexec, and that starts beam.smp from $BINDIR.
 # Only the last one is to run in QEMU, so it gets a $BINDIR of its own.

@@ -26,7 +26,8 @@
 #             the C runtime, exactly, in an emulator that counts (optional,
 #             AB_INSTRUCTIONS_APP; see ab_instructions.py). On aarch64 only the
 #             reference is counted, and a job of its own compares it with the
-#             one of x86_64, function by function (ab_join_functions.py)
+#             one of x86_64, by C function (ab_join_functions.py) and, for the
+#             generated code, by BEAM opcode (ab_opcodes.py)
 #   profile   how the time splits between generated code, the C runtime and
 #             the kernel, by module and function (optional, AB_PROFILE_APPS)
 #   calls     how many times generated code called each function of the C
@@ -412,6 +413,25 @@ jobs:
           fi
           exit "${STATUS}"
 
+      # Those of the reference that are in generated code: nothing is executed
+      # again but the JIT compiler, to know what it generates for each opcode.
+      - name: Give the counted instructions to the opcodes
+        if: >-
+          ${{ !cancelled() && steps.bench.outcome == 'success' &&
+          env.AB_INSTRUCTIONS_APP != '' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          NAME="${AB_NAMES%% *}"
+          ./ab_opcode_tables.sh "${NAME}" "${{ matrix.arch }}" ab-build/opcodes
+          python3 ab_opcodes.py attribute \
+            --arch "${{ matrix.arch }}" \
+            --archive "variants/erlc-${NAME}.avm" \
+            --beams ab-build/opcodes/beams \
+            --tables ab-build/opcodes/tables \
+            --blocks "ab-results/instructions/${NAME}.blocks.tsv.gz" \
+            --out "ab-results/instructions/${NAME}.opcodes.tsv.gz"
+
       - name: Count the instructions by opcode (${{ env.AB_OPCODE_CENSUS_APPS }})
         if: >-
           ${{ !cancelled() && steps.counter.outcome == 'success' &&
@@ -479,7 +499,7 @@ jobs:
           pattern: ab-experiment-*
           path: ab-both
 
-      - name: Compare
+      - name: Compare the C functions
         if: ${{ env.AB_INSTRUCTIONS_APP != '' }}
         run: |
           mkdir -p ab-results
@@ -495,6 +515,30 @@ jobs:
             echo '```'
             if [ "${STATUS}" -eq 0 ]; then
               cat ab-results/functions.txt
+            else
+              echo "they could not be compared, see the log"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${STATUS}"
+
+      # Each side has one such file, that of the reference.
+      - name: Compare the opcodes
+        if: ${{ !cancelled() && env.AB_INSTRUCTIONS_APP != '' }}
+        run: |
+          mkdir -p ab-results
+          STATUS=0
+          python3 ab_opcodes.py join \
+            ab-both/ab-experiment-ubuntu-24.04-x86_64/instructions/*.opcodes.tsv.gz \
+            ab-both/ab-experiment-ubuntu-24.04-arm-aarch64/instructions/*.opcodes.tsv.gz \
+            --tsv ab-results/opcodes.tsv > ab-results/opcodes.txt || STATUS=$?
+          cat ab-results/opcodes.txt
+          {
+            echo "### x86_64 and aarch64 -- instructions executed in generated code, by BEAM opcode"
+            echo
+            echo '```'
+            if [ "${STATUS}" -eq 0 ]; then
+              cat ab-results/opcodes.txt
             else
               echo "they could not be compared, see the log"
             fi

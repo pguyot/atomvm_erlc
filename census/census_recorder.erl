@@ -19,12 +19,14 @@
 %%
 %%     module NAME
 %%     table  0
-%%     op     OFFSET NAME       code of one instruction of the module
+%%     op     OFFSET NAME LEFT  code of one instruction of the module. LEFT is the
+%%                              size of the bytecode from there to its end, which is
+%%                              the same for every target
 %%     cold   OFFSET NAME AT    block at the end of the module that belongs to
 %%                              the instruction whose code is at AT
-%%     shared OFFSET NAME       block at the end of the module that several
-%%                              instructions call, named after the function of
-%%                              the backend that emits it
+%%     shared OFFSET NAME       block that several instructions call, at the end of
+%%                              the module, named after the function of the backend
+%%                              that emits it. import_stubs is after the jump table
 %%     end    OFFSET            what follows: the table of labels and lines
 %%     reuse  OFFSET TARGET     not a region: the compiler asked for a branch, which
 %%                              ends at OFFSET, to TARGET, the code it emitted
@@ -42,6 +44,7 @@
 
 -export([
     jump_table/3,
+    import_stubs/2,
     opcode/3,
     add_label/3,
     add_deferred_stub/3,
@@ -73,6 +76,10 @@ note(Event) ->
 jump_table(Backend, State, LabelsCount) ->
     note({jump_table, Backend:offset(State)}),
     Backend:jump_table(State, LabelsCount).
+
+import_stubs(Backend, State) ->
+    note({import_stubs, Backend:offset(State)}),
+    Backend:import_stubs(State).
 
 opcode(Backend, State, Code) ->
     note({opcode, Backend:offset(State), Code}).
@@ -119,11 +126,12 @@ write(TablesDir, File) ->
     Module = filename:basename(File, ".beam"),
     Events = [Event || {_, Event} <- ets:tab2list(?MODULE)],
     [Base] = [Offset || {jump_table, Offset} <- Events],
+    Imports = [{"shared", Offset, ["import_stubs"]} || {import_stubs, Offset} <- Events],
     LastAttempt = last_attempt(Events, infinity, []),
     Starts = [size(Code) || {opcode, _, Code} <- LastAttempt],
     {opcode, _, Bytecode} = lists:keyfind(opcode, 1, LastAttempt),
     Names = names(instructions(Bytecode, imports(File)), Starts),
-    Lines = lines(LastAttempt, Names, #{}, none, []),
+    Lines = Imports ++ lines(LastAttempt, Names, #{}, none, []),
     ok = file:write_file(filename:join(TablesDir, Module ++ ".txt"), [
         ["module ", Module, "\ntable 0\n"],
         [
@@ -156,7 +164,8 @@ last_attempt([], _Left, Acc) ->
 %% and Current is the instruction that code is being emitted for.
 lines([{opcode, Offset, Code} | Events], Names, Owners, _Current, Acc) ->
     Name = maps:get(size(Code), Names),
-    lines(Events, Names, Owners, {Name, Offset}, [{"op", Offset, [Name]} | Acc]);
+    Line = {"op", Offset, [Name, integer_to_list(size(Code))]},
+    lines(Events, Names, Owners, {Name, Offset}, [Line | Acc]);
 lines([{deferred, Label} | Events], Names, Owners, Current, Acc) ->
     lines(Events, Names, Owners#{Label => Current}, Current, Acc);
 lines([{flush, _, Blocks} | Events], Names, Owners, Current, Acc) ->
